@@ -1,6 +1,7 @@
 .pio/
 .platformio/
 artifacts/
+data/
 .venv/
 __pycache__/
 *.heic

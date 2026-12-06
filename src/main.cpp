@@ -16,6 +16,7 @@
 #include <SD.h>
 #include <FS.h>
 #include <WireGuard-ESP32.h>
+#include <LittleFS.h>
 
 #include "firmware/pins.h"
 #include "firmware/layout.h"
@@ -91,6 +92,9 @@ static void perfMaybeRollWindow(uint32_t now_ms);
 static bool sd_mounted = false;
 static volatile bool sd_busy = false;      // display task yields when true
 static volatile bool display_idle = true;  // false while display is doing SPI
+
+// --- Configuration filesystem ---
+static bool config_fs_mounted = false;
 
 // --- Display ---
 
@@ -1109,9 +1113,12 @@ void sdInit() {
 }
 
 void sdLoadConfig() {
-    if (!sd_mounted) return;
-    File f = SD.open("/CONFIG", FILE_READ);
-    if (!f) { SERIAL_LOGLN("SD: no /CONFIG"); return; }
+    if (!config_fs_mounted) return;
+    File f = LittleFS.open("/CONFIG", FILE_READ);
+    if (!f) {
+        SERIAL_LOGLN("LittleFS: no /CONFIG");
+        return;
+    }
 
     // CONFIG format: section-based, # comments, blank lines skipped
     // # wifi — pairs of ssid/password (variable count)
@@ -1337,6 +1344,22 @@ void sdLoadConfig() {
                   config_time_tz,
                   config_msh_channel[0] ? config_msh_channel : "(default)",
                   config_ota_host);
+}
+
+// --- Configuration File System ---
+
+void configFsInit() {
+    config_fs_mounted = LittleFS.begin(false);
+
+    if (config_fs_mounted) {
+        SERIAL_LOGF(
+            "LittleFS: mounted, total=%u, used=%u\n",
+            (unsigned)LittleFS.totalBytes(),
+            (unsigned)LittleFS.usedBytes()
+        );
+    } else {
+        SERIAL_LOGLN("LittleFS: mount failed");
+    }
 }
 
 // --- File I/O Helpers ---
@@ -1787,28 +1810,76 @@ int listDirectory(const char* path) {
 }
 
 bool saveToFile(const char* path) {
+    if (strcmp(path, "/CONFIG") == 0) {
+        if (!config_fs_mounted) return false;
+
+        File f = LittleFS.open(path, FILE_WRITE);
+        if (!f) return false;
+
+        size_t written = f.write(
+            (const uint8_t*)text_buf,
+            text_len
+        );
+        f.close();
+
+        if (written != (size_t)text_len) return false;
+
+        file_modified = false;
+        return true;
+    }
+
     sdAcquire();
     File f = SD.open(path, FILE_WRITE);
-    if (!f) { sdRelease(); return false; }
-    f.write((const uint8_t*)text_buf, text_len);
+    if (!f) {
+        sdRelease();
+        return false;
+    }
+
+    size_t written = f.write(
+        (const uint8_t*)text_buf,
+        text_len
+    );
     f.close();
     sdRelease();
+
+    if (written != (size_t)text_len) return false;
+
     file_modified = false;
     return true;
 }
 
 bool loadFromFile(const char* path) {
-    sdAcquire();
-    File f = SD.open(path, FILE_READ);
-    if (!f) { sdRelease(); return false; }
+    File f;
+
+    if (strcmp(path, "/CONFIG") == 0) {
+        if (!config_fs_mounted) return false;
+        f = LittleFS.open(path, FILE_READ);
+    } else {
+        sdAcquire();
+        f = SD.open(path, FILE_READ);
+        if (!f) {
+            sdRelease();
+            return false;
+        }
+    }
+
+    if (!f) {
+        if (strcmp(path, "/CONFIG") != 0) sdRelease();
+        return false;
+    }
+
     size_t sz = f.size();
     if (sz > MAX_TEXT_LEN) sz = MAX_TEXT_LEN;
+
     text_len = f.read((uint8_t*)text_buf, sz);
     text_buf[text_len] = '\0';
     cursor_pos = text_len;
     scroll_line = 0;
+
     f.close();
-    sdRelease();
+
+    if (strcmp(path, "/CONFIG") != 0) sdRelease();
+
     file_modified = false;
     return true;
 }
@@ -2185,6 +2256,9 @@ void setup() {
 #endif
 
     memset(text_buf, 0, sizeof(text_buf));
+
+    // Mount internal configuration filesystem independently of SD.
+    configFsInit();
 
     // Init SD card and load config (before display task to avoid SPI contention)
     sdInit();

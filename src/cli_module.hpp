@@ -1562,15 +1562,13 @@ static bool wifiAddRuntimeAP(const char* ssid, const char* pass, bool* out_full 
 }
 
 static bool wifiAppendAPToConfigFile(const char* ssid, const char* pass) {
-    if (!sd_mounted) return false;
+    if (!config_fs_mounted) return false;
     if (!wifiConfigValueStorable(ssid, false)) return false;
     const char* pw = pass ? pass : "";
     if (!wifiConfigValueStorable(pw, true)) return false;
 
-    sdAcquire();
-    File f = SD.open("/CONFIG", FILE_APPEND);
+    File f = LittleFS.open("/CONFIG", FILE_APPEND);
     if (!f) {
-        sdRelease();
         return false;
     }
 
@@ -1582,7 +1580,6 @@ static bool wifiAppendAPToConfigFile(const char* ssid, const char* pass) {
     if (ok && f.print('\n') != 1) ok = false;
 
     f.close();
-    sdRelease();
     return ok;
 }
 
@@ -1639,8 +1636,8 @@ bool wifiPickerConnectSelectedNetwork(const char* ssid, bool open_network, bool 
             cmdAddLine("Saved open AP to /CONFIG");
         } else if (full) {
             cmdAddLine("Not saved: WiFi list full");
-        } else if (!sd_mounted) {
-            cmdAddLine("Not saved: SD unavailable");
+        } else if (!config_fs_mounted) {
+            cmdAddLine("Not saved: LittleFS unavailable");
         } else if (!wifiConfigValueStorable(ssid, false)) {
             cmdAddLine("Not saved: SSID unsupported");
         } else {
@@ -2103,6 +2100,30 @@ bool executeCommand(const char* cmd) {
             }
             if (n > CMD_RESULT_LINES) cmdAddLine("... +%d more", n - CMD_RESULT_LINES);
         }
+    } else if (strcmp(word, "cfg") == 0) {
+        if (arg[0] != '\0') {
+            cmdSetResult("cfg (no args)");
+        } else if (!config_fs_mounted) {
+            cmdSetResult("LittleFS unavailable");
+        } else {
+            cmdPickerStop();
+            autoSaveDirty();
+
+            if (loadFromFile("/CONFIG")) {
+                cmdSetResult("Config loaded (%d B)", text_len);
+            } else {
+                // Create a new configuration file.
+                text_len = 0;
+                cursor_pos = 0;
+                scroll_line = 0;
+                text_buf[0] = '\0';
+                file_modified = false;
+                cmdSetResult("New configuration");
+            }
+
+            current_file = "/CONFIG";
+            app_mode = MODE_NOTEPAD;
+        }
     } else if (strcmp(word, "e") == 0 || strcmp(word, "edit") == 0) {
         if (arg[0] == '\0') {
             cmdEditPickerStart();
@@ -2383,7 +2404,7 @@ bool executeCommand(const char* cmd) {
         if (current_file.length() > 0) cmdAddLine("File:%s%s", current_file.c_str(), file_modified ? "*" : "");
     } else if (strcmp(word, "h") == 0 || strcmp(word, "help") == 0) {
         cmdClearResult();
-        cmdAddLine("l/ls e/edit w/save daily r/rm");
+        cmdAddLine("l/ls e/edit w/save cfg daily r/rm");
         cmdAddLine("u/upload d/download p/paste ssh np dc");
 #if HAS_MODEM || HAS_GNSS || HAS_MESHTASTIC || HAS_BLE_HID
         cmdAddLine("ws wfi bs bt gs/gpss gps mds mdm msh mss");
